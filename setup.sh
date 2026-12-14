@@ -278,6 +278,32 @@ prepare_environment() {
   apt_update_once
 }
 
+remove_apache2() {
+  # Remove completamente o Apache2 e seus modulos caso estejam instalados.
+  # Util para ambientes que nao precisam de servidor web (ex.: ambientes de
+  # desenvolvimento com PHP-FPM + Nginx ou apenas CLI).
+  log "Verificando e removendo Apache2 (se instalado)..."
+
+  local apache_pkgs=()
+  local pkg
+
+  # Coleta todos os pacotes apache2* e libapache2-mod-* instalados
+  while IFS= read -r pkg; do
+    [[ -n "${pkg}" ]] && apache_pkgs+=("${pkg}")
+  done < <(dpkg-query -W -f='${Package}\n' 'apache2*' 'libapache2-mod-*' 2>/dev/null \
+    | grep -v "^$" || true)
+
+  if [[ "${#apache_pkgs[@]}" -eq 0 ]]; then
+    info "Apache2 nao esta instalado"
+    return
+  fi
+
+  log "Removendo: ${apache_pkgs[*]}"
+  ${APT_GET} purge -y "${apache_pkgs[@]}"
+  ${APT_GET} autoremove -y
+  info "Apache2 removido com sucesso"
+}
+
 install_cli_tools() {
   install_github_cli
   ensure_local_bin_in_path
@@ -285,6 +311,7 @@ install_cli_tools() {
   install_codex_cli
   install_kiro_cli
   install_opencode_cli
+  install_hermes_agent
 }
 
 install_php_versions() {
@@ -727,10 +754,10 @@ install_github_cli() {
 }
 
 ensure_local_bin_in_path() {
-  # Claude Code, Codex CLI, OpenCode CLI e Kiro CLI instalam o binario em
-  # ~/.local/bin (ou ~/.opencode/bin, no caso do OpenCode) para o usuario
-  # alvo. Garantimos que esses diretorios estejam no PATH mesmo em shells
-  # nao interativas (ex.: cron, CI, SSH sem shell de login completo).
+  # Claude Code, Codex CLI, OpenCode CLI, Kiro CLI e Hermes Agent instalam o
+  # binario em ~/.local/bin (ou ~/.opencode/bin, no caso do OpenCode) para o
+  # usuario alvo. Garantimos que esses diretorios estejam no PATH mesmo em
+  # shells nao interativos (ex.: cron, CI, SSH sem shell de login completo).
   local bashrc="${TARGET_HOME}/.bashrc"
   local zshrc="${TARGET_HOME}/.zshrc"
   local path_line='export PATH="$HOME/.local/bin:$PATH"'
@@ -789,12 +816,33 @@ install_kiro_cli() {
   warn "Verifique o instalador oficial em https://kiro.dev/docs/cli/installation/"
 }
 
+install_hermes_agent() {
+  # Hermes Agent (NousResearch) — agente de IA via CLI.
+  # O instalador oficial cuida de todas as dependencias (Python 3.11 via uv,
+  # Node.js v22, ripgrep, ffmpeg). O unico prerequisito externo e o git,
+  # ja garantido pelo prepare_environment. O binario final fica em
+  # ~/.local/bin/hermes, coberto pelo ensure_local_bin_in_path.
+  if run_as_target_user 'command -v hermes >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/hermes" ]]'; then
+    info "Hermes Agent ja instalado para ${TARGET_USER}"
+    return
+  fi
+
+  log "Instalando Hermes Agent (NousResearch) para ${TARGET_USER}..."
+  if run_as_target_user "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash"; then
+    info "Hermes Agent instalado. Configure sua chave de API com: hermes model"
+    return
+  fi
+  warn "Nao foi possivel instalar o Hermes Agent automaticamente."
+  warn "Instale manualmente: https://hermes-agent.nousresearch.com/docs/getting-started/installation/"
+}
+
 main() {
   echo -e "${GREEN}=============================================${NC}"
   echo -e "${GREEN} INICIANDO SETUP UNIFICADO DO AMBIENTE${NC}"
   echo -e "${GREEN}=============================================${NC}"
 
   prepare_environment
+  remove_apache2
   install_php_versions
   install_composer_and_laravel
   install_zsh_stack
